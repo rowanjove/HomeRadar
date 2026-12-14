@@ -10,8 +10,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-WEB = Path(__file__).resolve().parents[1] / "web"
-TZ = timezone.utc
+WEB = Path(__file__).resolve().parents[1] / "dist"
+TZ = timezone(timedelta(hours=8))
 START = time.monotonic()
 LOCK = threading.RLock()
 TYPES = ("router", "phone", "computer", "tv", "iot", "other")
@@ -36,7 +36,7 @@ def device(index):
 
 DEVICES = {item["mac"] or item["ip"]: item for item in map(device, range(30))}
 EVENT_TYPES = ("device", "network", "system", "service", "automation")
-EVENT_TITLES = ("发现设备", "完成局域网扫描", "HomeNode 已启动", "服务状态变化", "签到任务完成")
+EVENT_TITLES = ("发现设备", "完成局域网扫描", "HomeRadar 已启动", "服务状态变化", "签到任务完成")
 EVENTS = [{"id": 64 - i, "at": stamp(-i * 450), "type": EVENT_TYPES[i % 5],
            "title": EVENT_TITLES[i % 5], "detail": "Mock 样例记录", "device": device(i % 28)["mac"]} for i in range(64)]
 SCANS = {"lan": {"end": 0, "at": stamp(-30)}, "wifi": {"end": 0, "at": None}}
@@ -56,11 +56,11 @@ def scan_state(kind):
 
 def system():
     now = time.monotonic() - START
-    network = {"interface": "wlan0", "ip": "192.0.2.100", "cidr": "192.0.2.0/24",
+    network = {"interface": "wlan0", "ip": "192.0.2.28", "cidr": "192.0.2.0/24",
                "rx_bytes_per_sec": 18000 + round(7000 * math.sin(now / 9)),
                "tx_bytes_per_sec": 4500 + round(3000 * math.sin(now / 7)),
                "rx_bytes": 845019331 + int(now * 18000), "tx_bytes": 104857606 + int(now * 4500),
-               "sampled_at": stamp(), "wifi": {"connected": True, "ssid": "Example Wi-Fi", "bssid": "02:00:00:00:01:07",
+               "sampled_at": stamp(), "wifi": {"connected": True, "ssid": "Home Lab · Demo", "bssid": "02:00:00:00:01:07",
                                                "signal_dbm": -46, "signal_pct": 78, "channel": 7, "frequency_mhz": 2442, "bitrate_mbps": 72},
                "internet": {"ip": "203.0.113.16", "region": "示例地区", "operator": "示例运营商", "asn": "AS64500",
                             "path": "Mock 示例路径", "checked_at": stamp(-180), "probes": [
@@ -117,8 +117,47 @@ class Mock(SimpleHTTPRequestHandler):
         query = {key: values[0] for key, values in parse_qs(parsed.query).items()}
         with LOCK:
             route = parsed.path
+            if route in ("/api/router/mesh", "/api/router/status"):
+                return self.result({"bound": False, "can_manage": False}, envelope=True)
+            if route == "/api/activity-settings":
+                return self.result({"categories": []}, envelope=True)
             if route == "/api/health":
-                return self.result({"mode": "mock", "version": "1.0"}, envelope=True)
+                return self.result({"mode": "mock", "version": "2.1.0-rc.3", "management_auth": False, "management_unlocked": True, "secure_channel": True, "resource_level": "normal"}, envelope=True)
+            if route == "/api/auth/challenge":
+                return self.result({"nonce": "mocknonce", "auth_required": False}, envelope=True)
+            if route == "/api/v2/bootstrap":
+                return self.result({
+                    "authenticated": True, "auth_required": False, "csrf_token": None,
+                    "capabilities": {"helper_available": True, "secure_channel": True, "secrets_writable": True, "custom_scripts_enabled": True, "resource_level": "normal", "disk_warn": False, "disk_critical": False},
+                    "governor": {"level": "normal", "reasons": [], "mem_available_mb": 184.4, "disk_avail_mb": 2337.0, "self_rss_mb": 22.1, "config": {"throttle_mem_mb": 100, "conservative_mem_mb": 60, "disk_warn_mb": 256, "storage_budget_mb": 64}},
+                }, envelope=True)
+            if route == "/api/v2/network/quality":
+                win = query.get("window", "1h")
+                step, count = {"1h": (60, 60), "24h": (300, 288), "7d": (3600, 168)}[win]
+                samples = [{"ts": int(time.time()) - step * (count - i - 1),
+                            "gw_rtt_ms" if win == "1h" else "gw_rtt_avg": round(2.4 + math.sin(i / 5) + (2 if i % 23 == 0 else 0), 2)}
+                           for i in range(count)]
+                return self.result({
+                    "quality": {
+                        "gateway": {"target": "192.0.2.1", "status": "good", "avg_ms": 2.4, "jitter_ms": 0.3, "p95_ms": 4.1, "loss_pct": 0.0, "samples": 20, "valid_samples": 20, "window_span_sec": 1200},
+                        "mesh_node": {"target": "192.0.2.2", "status": "good", "avg_ms": 3.1, "jitter_ms": 0.4, "p95_ms": 5.0, "loss_pct": 0.0, "samples": 20, "valid_samples": 20, "window_span_sec": 1200},
+                    },
+                    "window": win, "series": samples, "router_traffic": {"bound": False, "wan": None, "top_devices": []},
+                    "router_config_changes": [],
+                    "diagnostics": {"findings": [{"severity": "ok", "confidence": "observed", "title": "Mock 网络链路正常", "summary": "Mock 演示数据。", "evidence": ["RTT=2.4ms"]}], "limitations": "Mock 演示模式。"},
+                }, envelope=True)
+            if route == "/api/v2/automation/overview":
+                return self.result({"policy": {"custom_scripts_enabled": True}, "managed_jobs": [], "native_timers": [], "system_cron": [], "picoclaw_cron": [], "checkin": {"platforms": [{"id": "aliyun", "label": "阿里云盘", "enable": True, "configured": True, "status": "success", "last_run_at": stamp(-3600)}], "notify": {"pushplus_configured": True}}, "runs": []}, envelope=True)
+            if route == "/api/v2/automation/scripts":
+                return self.result({"policy": {"custom_scripts_enabled": True}, "scripts": []}, envelope=True)
+            if route == "/api/v2/proxy/overview":
+                return self.result({"service": {"status": "running", "rss_mb": 48.2, "ports": [2080, 9990]}, "clash_reachable": True, "groups": [{"tag": "Default Proxy", "type": "selector", "outbounds": ["Auto", "HK-01"], "runtime_now": "HK-01", "selectable": True, "choices": ["Auto", "HK-01"], "persistence": "runtime_only"}], "nodes": [{"tag": "HK-01", "type": "vless", "server": "hk.example.test", "server_port": 443, "tls_enabled": True, "reality_enabled": True, "last_delay_ms": 48}], "subscription": {"script_present": True, "next_run_at": stamp(86400)}}, envelope=True)
+            if route == "/api/v2/agent/overview":
+                return self.result({"service": {"status": "running", "rss_mb": 18.0, "telegram_status": "connected"}, "defaults": {"model_name": "gemini", "max_tokens": 3072, "max_tool_iterations": 15, "context_window": 65536, "heartbeat_interval": 30}, "models": [{"model_name": "gemini", "provider": "gemini", "api_key_set": True}], "telegram": {"enabled": True, "token_set": True}, "workspace_files": [{"path": "AGENTS.md", "size_bytes": 1200, "mtime": stamp(-7200)}], "cron_jobs": []}, envelope=True)
+            if route == "/api/v2/services/list":
+                return self.result({"services": [{"unit": "sing-box.service", "label": "sing-box", "active_state": "active", "enabled_state": "enabled", "rss_mb": 48.2, "allowed_actions": ["start", "stop", "restart"]}]}, envelope=True)
+            if route == "/api/v2/system/overview":
+                return self.result({"governor": {"level": "normal", "mem_available_mb": 184.4, "disk_avail_mb": 2337.0, "config": {"throttle_mem_mb": 100, "conservative_mem_mb": 60, "disk_warn_mb": 256, "storage_budget_mb": 64}}, "storage": {"total_bytes": 524288, "budget_bytes": 67108864, "breakdown": {"sqlite_bytes": 65536}}, "backups": {"backups": [], "total_bytes": 0}, "audit": [], "policy": {"custom_scripts_enabled": True}}, envelope=True)
             if route == "/api/devices":
                 scan = scan_state("lan")
                 data = list(DEVICES.values())
@@ -196,5 +235,5 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=8180)
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", args.port), Mock) as server:
-        print(f"HomeNode MOCK: http://127.0.0.1:{args.port}", flush=True)
+        print(f"HomeRadar MOCK: http://127.0.0.1:{args.port}", flush=True)
         server.serve_forever()

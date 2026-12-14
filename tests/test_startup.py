@@ -8,7 +8,8 @@ import sys
 import tempfile
 import time
 import unittest
-from urllib.request import build_opener, ProxyHandler
+from urllib.request import build_opener, ProxyHandler, Request
+from urllib.error import HTTPError
 ROOT = Path(__file__).resolve().parents[1]
 
 class Startup(unittest.TestCase):
@@ -19,7 +20,10 @@ class Startup(unittest.TestCase):
                 port = sock.getsockname()[1]
             env = {**os.environ, "HOMENODE_AUTO_SCAN": "0", "HOMENODE_SERVICES": "0",
                    "HOMENODE_INTERNET": "0", "HOMENODE_IP_GEO": "0", "HOMENODE_WIFI_SCAN": "0",
-                   "HOMENODE_DIR": folder, "HOMENODE_INTERFACE": "lo"}
+                   "HOMENODE_ENABLE_HELPER": "0", "HOMENODE_DIR": folder, "HOMENODE_INTERFACE": "lo"}
+            key = Path(folder) / "management.key"
+            key.write_text(os.urandom(32).hex())
+            env["HOMENODE_MANAGEMENT_KEY_FILE"] = str(key)
             process = subprocess.Popen([sys.executable, str(ROOT / "backend/homeradar.py"),
                 "--port", str(port)],
                 cwd=folder, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -36,8 +40,17 @@ class Startup(unittest.TestCase):
                             self.fail("Isolated CLI did not start")
                         time.sleep(.05)
                 self.assertEqual(health["mode"], "node")
-                with client.open("http://127.0.0.1:" + str(port) + "/", timeout=2) as response:
-                    self.assertIn(b"HomeNode", response.read())
+                self.assertTrue(health["management_auth"])
+                self.assertFalse(health["management_unlocked"])
+                base = "http://127.0.0.1:" + str(port)
+                with client.open(base + "/api/v2/bootstrap", timeout=2) as response:
+                    self.assertFalse(json.load(response)["data"]["capabilities"]["helper_available"])
+                with self.assertRaises(HTTPError) as rejected:
+                    client.open(Request(base + "/api/activity-settings", data=b"{}",
+                                        headers={"Content-Type": "application/json", "Origin": base}), timeout=2)
+                self.assertEqual(rejected.exception.code, 401)
+                with client.open(base + "/", timeout=2) as response:
+                    self.assertIn(b"HomeRadar", response.read())
             finally:
                 process.terminate()
                 try: stdout, stderr = process.communicate(timeout=5)

@@ -1,22 +1,25 @@
-# 测试
+# HomeRadar 发布验证
 
-后端需要 Linux 或 WSL：
+在 Linux 源码包或 Git 仓库根目录运行以下检查。运行包只含预构建前端和运行时工具。
 
 ```sh
 python3 tools/build.py
-python3 -m unittest discover -s tests -p 'test_*.py' -v
+python3 -m unittest discover -s tests
 python3 tools/privacy_check.py
+python3 tools/package.py
+(cd release && sha256sum -c SHA256SUMS)
 ```
 
-浏览器测试需要 Node.js、playwright-core 和已安装的 Chromium/Chrome。可在本机 npm install --no-save playwright-core，node_modules 不进入发布包。设置 CHROMIUM_PATH 为本机浏览器可执行文件；PLAYWRIGHT_CORE 可指定模块路径。
-
-在单独终端运行全新 Mock，再执行：
+浏览器回归需要 Node.js、playwright-core 和本机 Chromium。先启动 `python3 tools/mock_server.py`，只对演示服务执行以下命令，测试会修改模拟记录。
 
 ```sh
-HOMENODE_URL=http://127.0.0.1:8180 HOMENODE_MOCK=1 node tests/browser.mjs
-HOMENODE_URL=http://127.0.0.1:8180 node tests/activity_refresh.mjs
+export HOMENODE_URL=http://127.0.0.1:8180
+export HOMENODE_MOCK=1
+export CHROMIUM_PATH=/usr/bin/chromium
+node tests/management.mjs
+node tests/management_layout.mjs
+node tests/browser.mjs
+node tests/activity_refresh.mjs
 ```
 
-PowerShell 使用 $env:NAME='value' 设置等价变量。测试结果写入 .test-output，不进入发布包。所有测试设备与凭据均为虚构。真实 ARP、无线驱动和路由器仍需使用者在自己的环境验收。
-
-本独立目录已通过 18 项后端及发布检查测试（含真实 CLI 启停与环境变量配置）、6 种视口的完整 Mock 浏览器测试，以及解压后的独立构建和隐私检查。真实硬件集成尚未验证。
+发布前检查 Git 文件清单、解压后的两个 ZIP 和截图内容。在独立状态目录验证 Linux 节点可启动、静态文件可加载且未授权写入被拒绝。模拟测试无法验证真实路由器、第三方账户和特权系统服务。

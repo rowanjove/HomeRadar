@@ -4,6 +4,10 @@ const drawings = {
   network: '<path d="M3 8a15 15 0 0 1 18 0M6 12a10 10 0 0 1 12 0m-9 4a5 5 0 0 1 6 0"/><circle cx="12" cy="20" r=".7"/>',
   services: '<rect x="4" y="3" width="16" height="7" rx="2"/><rect x="4" y="14" width="16" height="7" rx="2"/><path d="M8 6.5h.1M8 17.5h.1m4-11h4m-4 11h4"/>',
   activity: '<path d="M4 4v16h16M7 14l4-4 3 3 5-6"/>',
+  automation: '<circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/><path d="M16 3l3 3M5 6L8 3"/>',
+  proxy: '<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  agent: '<rect x="5" y="7" width="14" height="12" rx="3"/><path d="M12 3v4M9 12h.1M15 12h.1M9 16h6"/>',
+  system: '<path d="M12 3l8 4v5c0 5-3.5 8.5-8 9-4.5-.5-8-4-8-9V7l8-4z"/><path d="M9 12l2 2 4-4"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="m9 3-.6 2.6-2.1 1.2-2.6-.7-2 3.4 2 1.8v2.4l-2 1.8 2 3.4 2.6-.7 2.1 1.2.6 2.6h4l.6-2.6 2.1-1.2 2.6.7 2-3.4-2-1.8v-2.4l2-1.8-2-3.4-2.6.7-2.1-1.2L13 3Z" transform="translate(1 -.5)"/>',
   router: '<rect x="3" y="12" width="18" height="8" rx="2"/><path d="M6 12V6m12 6V6M7 16h.1m4 0h.1m4.9 0h2"/>',
   phone: '<rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M11 18.5h2"/>',
@@ -22,6 +26,9 @@ const drawings = {
   check: '<path d="m5 12 5 5L19 7"/>',
   clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/>',
   chip: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4"/><rect x="10" y="10" width="4" height="4" rx=".4"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  play: '<path d="M8 5l11 7-11 7V5z"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
 };
 
 export const icon = name => `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${drawings[name] ?? drawings.other}</svg>`;
@@ -39,11 +46,16 @@ export const bytes = value => {
 };
 export const rate = value => Number.isFinite(value) ? bytes(value) + '/s' : '—';
 export const categories = { router: '路由器', phone: '手机', computer: '电脑', tv: '电视', iot: '智能家居', other: '其他' };
-export const states = { online: '在线', offline: '离线', unknown: '未知', running: '运行中', stopped: '已停止', error: '异常', success: '成功', failed: '失败', connected: '可连接', slow: '高延迟', unreachable: '不可连接' };
+export const states = {
+  online: '在线', offline: '离线', unknown: '未知', running: '运行中', stopped: '已停止',
+  error: '异常', success: '成功', failed: '失败', partial: '部分成功', skipped: '已跳过',
+  connected: '可连接', slow: '高延迟', unreachable: '不可连接',
+  normal: '正常', throttled: '节制降级', conservative: '保守降级',
+  good: '良好', degraded: '有波动',
+};
 export const badge = (state, text = states[state] ?? '未采集') => `<span class="status ${escape(state)}"><i></i>${escape(text)}</span>`;
 export function date(value) {
   if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value)) {
-    // Legacy device timestamps are wall-clock values without a timezone.
     value = value.replace(' ', 'T');
   }
   const result = value === null || value === undefined ? new Date(NaN) : new Date(value);

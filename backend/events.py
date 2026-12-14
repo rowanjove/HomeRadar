@@ -17,6 +17,7 @@ from collectors import epoch, timestamp
 TYPES = {"device", "network", "system", "service", "automation"}
 MAX_EVENTS = 1000
 MAX_AGE = 30 * 86400
+DEDUP_WINDOW_SEC = 1800
 
 
 def atomic_json(path, payload, *, mode=0o600, compact=False):
@@ -37,8 +38,7 @@ def atomic_json(path, payload, *, mode=0o600, compact=False):
             finally:
                 os.close(parent)
         except OSError:
-            # The new snapshot is already visible. Keep memory consistent with it.
-            print("[!] HomeNode 无法确认设备库目录同步", flush=True)
+            print("[!] HomeRadar 无法确认设备库目录同步", flush=True)
     finally:
         if os.path.exists(pending):
             os.unlink(pending)
@@ -82,7 +82,7 @@ class Events:
         try:
             self._rewrite(self.items)
         except OSError:
-            print("[!] HomeNode 无法收紧活动热日志", flush=True)
+            print("[!] HomeRadar 无法收紧活动热日志", flush=True)
             return
         self.saved = len(self.items)
 
@@ -102,15 +102,21 @@ class Events:
             try:
                 self.flush()
             except OSError:
-                print("[!] HomeNode 无法重试活动日志", flush=True)
+                print("[!] HomeRadar 无法重试活动日志", flush=True)
             return
         now = time.time()
         with self.lock:
             keys = {item["source_key"]: item for item in self.items if item.get("source_key")}
+            dedups = {}
+            for item in self.items:
+                dk = item.get("dedup_key")
+                if dk:
+                    dedups[dk] = item
             added = []
             enriched = False
             for row in rows:
                 source = row.get("source_key")
+                dedup_key = row.get("dedup_key")
                 at = row.get("at") or timestamp(now)
                 if source and source in keys:
                     existing = keys[source]
@@ -118,14 +124,32 @@ class Events:
                         existing["automation"] = row["automation"]
                         enriched = True
                     continue
+                if dedup_key and dedup_key in dedups:
+                    existing = dedups[dedup_key]
+                    if abs(epoch(at) - epoch(existing.get("at"))) <= DEDUP_WINDOW_SEC:
+                        existing["first_at"] = existing.get("first_at") or existing.get("at")
+                        existing["at"] = at
+                        existing["count"] = int(existing.get("count", 1)) + 1
+                        existing["duration_sec"] = max(0, int(epoch(at) - epoch(existing["first_at"])))
+                        if row.get("detail"):
+                            existing["detail"] = row["detail"]
+                        if row.get("severity"):
+                            existing["severity"] = row["severity"]
+                        enriched = True
+                        continue
                 if epoch(at) <= now - MAX_AGE:
                     continue
                 self.sequence += 1
                 item = {**row, "at": at, "seq": self.sequence}
+                if dedup_key:
+                    item.setdefault("first_at", at)
+                    item.setdefault("count", 1)
                 self.items.append(item)
                 added.append(item)
                 if source:
                     keys[source] = item
+                if dedup_key:
+                    dedups[dedup_key] = item
             if not added and not enriched and not self.dirty:
                 return
             try:
@@ -139,7 +163,7 @@ class Events:
                 self.dirty = False
             except OSError:
                 self.dirty = True
-                print("[!] HomeNode 无法保存活动日志", flush=True)
+                print("[!] HomeRadar 无法保存活动日志", flush=True)
 
     def flush(self):
         with self.lock:
@@ -168,7 +192,7 @@ class Events:
                 stream.flush()
                 os.fsync(stream.fileno())
         except OSError:
-            print("[!] HomeNode 无法写入活动冷归档", flush=True)
+            print("[!] HomeRadar 无法写入活动冷归档", flush=True)
             raise
 
     def _archive_absent(self, keep_seqs):
@@ -223,19 +247,21 @@ class Events:
         self._rewrite(self.items)
         self.saved = len(self.items)
 
-    def page(self, limit=50, event_type="all", before=None, device=None, include=None):
+    def page(self, limit=50, event_type="all", before=None, device=None, include=None, severity=None, node=None):
         now = time.time()
         cursor = tuple(map(int, before.split("-"))) if before else None
         with self.lock:
             selected = [item for item in self.items if self._eligible(item, now)
                         and (event_type == "all" or item["type"] == event_type)
                         and (not device or item.get("device") == device)
+                        and (not severity or severity == "all" or item.get("severity", "info") == severity)
+                        and (not node or node == "all" or item.get("node") == node)
                         and (include is None or include(item))
                         and (not cursor or self._order(item) < cursor)]
         selected.sort(key=self._order, reverse=True)
         page = selected[:limit]
         next_page = "-".join(map(str, self._order(page[-1]))) if len(selected) > limit else None
-        fields = ("type", "title", "detail", "at", "device")
+        fields = ("type", "title", "detail", "at", "device", "severity", "node", "count", "first_at", "duration_sec")
         return {"events": [{"id": item["seq"], **{key: item[key] for key in fields if key in item}}
                            for item in page], "next": next_page}
 

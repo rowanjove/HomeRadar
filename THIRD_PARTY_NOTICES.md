@@ -1,6 +1,6 @@
 # Third-party notices
 
-HomeNode does not bundle third-party runtime packages.
+HomeRadar does not bundle third-party runtime packages.
 
 - Python standard library: used by the backend and release tools. Python is distributed under the Python Software Foundation License; see the Python distribution for its notice.
 - Browser platform APIs: `fetch`, `AbortController`, `<dialog>`, Web Storage, Clipboard, and SVG are provided by the user’s browser and are not bundled.

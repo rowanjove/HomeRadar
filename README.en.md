@@ -1,71 +1,43 @@
-# HomeNode
+# HomeRadar
 
-A small, same-origin dashboard for a home network. It brings device discovery, node health, link traffic, Wi‑Fi, activity history, and optional service observations into one browser interface.
+[简体中文](README.md) · [Download 2.1.0 RC3](https://github.com/rowanjove/HomeRadar/releases/tag/v2.1.0-rc.3) · [Linux setup](docs/DEPLOY.md) · [API](docs/API.md)
 
-[中文说明](README.md) · [Deployment](docs/DEPLOY.md) · [API reference](docs/API.md) · [Privacy boundary](PRIVACY.md)
+HomeRadar is a self-hosted home network dashboard for Linux. See which devices just joined, which ones went offline and when gateway latency climbed. Your phone and desktop share the same history on your own node. The dashboard is currently in Simplified Chinese.
 
-The screenshots below use Mock data only. They show the layout and interactions, not any real deployment.
+![Device inventory and host resources](docs/images/overview.png)
 
-![HomeNode overview (Mock)](docs/images/overview.png)
+## Investigate a connection problem
+
+- **Identify a device.** Search by name or address, filter by connection or type, add a label and acknowledge new arrivals.
+- **Check the link.** Compare gateway latency and packet loss over an hour, a day or a week. Compatible Xiaomi routers also report Mesh associations and roaming events.
+- **Trace changes.** Filter the activity log by device or event type and compare outages with service changes and host load.
+- **Manage the node.** Review scheduled jobs, services, proxies and agents. Actions depend on installed integrations and permissions. The example service disables privileged operations.
+
+| Link quality | Automation |
+| --- | --- |
+| ![Gateway quality history](docs/images/network.png) | ![Scheduled tasks](docs/images/automation.png) |
 
 <details>
-<summary>Mobile preview (Mock)</summary>
+<summary>Mobile device list</summary>
 
-<img src="docs/images/mobile.png" alt="HomeNode mobile Mock preview" width="240">
+<img src="docs/images/mobile.png" alt="Mobile device filters and status" width="320">
 
 </details>
 
-## Why it exists
+## Try the demo
 
-- A practical local dashboard for a home server or small Linux node.
-- A responsive desktop and mobile interface without a frontend framework.
-- LAN-only by default, with explicit switches for internet probes, geolocation, and integrations.
-
-## Features
-
-- Device discovery with ARP, online/offline state, manual ping, names, categories, acknowledgement, and record removal.
-- CPU, memory, swap, disk, uptime, interface rates, and traffic totals.
-- Current Wi‑Fi details and on-demand nearby access-point scanning.
-- Activity history with type/device filters and cursor pagination.
-- Optional systemd, check-in, PushPlus, PicoClaw, and Xiaomi RA74 observations.
-- Loopback-first access, optional management-key sessions, source checks, and limited legacy CORS compatibility.
-
-## Architecture and footprint
-
-```text
-Browser ── same-origin HTTP ──> Python standard-library server
-                                  ├─ LAN / ICMP / Wi‑Fi collectors
-                                  ├─ local JSON and activity logs
-                                  └─ optional systemd / curl / router adapters
-```
-
-The UI is HTML, CSS, vanilla JavaScript, and SVG. The backend has no pip runtime dependency. The current static build is about 35 KB gzip (`python3 tools/build.py` reports the exact result). That keeps the browser payload small; actual collection still depends on the target Linux tools and permissions.
-
-## Quick start
-
-The demo never scans the real network and keeps its data in memory:
+Extract either [release archive](https://github.com/rowanjove/HomeRadar/releases/tag/v2.1.0-rc.3) and run this command with Python 3.9+ from its root. The UI is prebuilt.
 
 ```sh
 python3 tools/mock_server.py
 ```
 
-Open <http://127.0.0.1:8180/>. For a real node, start with [Deployment](docs/DEPLOY.md) and run `python3 tools/build.py` first.
+Open <http://127.0.0.1:8180/>. All screenshots use synthetic devices and documentation addresses from this demo. Changes stay in memory and reset on restart.
 
-## Security and privacy
+## Connect a Linux node
 
-The public tree contains no real device inventory, logs, accounts, subscriptions, tokens, keys, screenshots, or deployment history. Keep runtime state in `state/` or an external directory. Store the management key outside the source tree. Internet probes and IP geolocation are off by default. See [PRIVACY.md](PRIVACY.md).
+Create a private management key and select your interface as described in [Linux setup](docs/DEPLOY.md). The node listens on `127.0.0.1:8848` by default. Local users can read basic observations. Use SSH forwarding for remote access. Xiaomi RA74 is supported as the main router, with RA74 and RA81 as Mesh nodes.
 
-## Development and release checks
+**2.1.0 RC3 is a prerelease.** The Linux package is intended for a fresh install. Back up existing configuration and data and test in a separate directory before upgrading.
 
-```sh
-python3 tools/build.py
-python3 -m unittest discover -s tests -p 'test_*.py' -v
-python3 tools/privacy_check.py
-python3 tools/package.py
-```
-
-`package.py` creates `release/homenode-source.zip` from a fixed allowlist and excludes runtime data and test output. Browser tests require optional `playwright-core` and a local Chrome/Chromium; see [Testing](docs/TESTING.md).
-
-## License
-
-HomeNode 0.1.0 is released under the Apache License 2.0. See [LICENSE](LICENSE).
+[Changelog](CHANGELOG.md) · [Privacy](PRIVACY.md) · [Security](SECURITY.md) · [Testing](docs/TESTING.md) · [Apache-2.0](LICENSE)

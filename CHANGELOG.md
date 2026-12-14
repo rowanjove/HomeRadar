@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.0-rc.3 — 2026-12-14
+
+- Renamed the project to HomeRadar and refreshed the desktop and mobile dashboard.
+- Added Mesh visibility, quality history, activity filters and operational views.
+- Required a node management key and disabled privileged integrations by default.
+- Added a Linux runtime archive, source archive and SHA-256 checksums.
+
 ## 0.1.0 — 2026-11-07
 
 - Prepared a standalone public source tree with an explicit release allowlist.

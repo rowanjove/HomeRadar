@@ -16,7 +16,9 @@ try {
     const result = await fetch('/api/device/update', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mac: devices[0].mac, name }) });
     if (!result.ok) throw new Error('Mock update failed');
-    const { refresh } = await import('/js/api.js');
+    const api = performance.getEntriesByType('resource').filter(e => new URL(e.name).pathname === '/js/api.js');
+    if (api.length !== 1) throw new Error('Expected one shared API module');
+    const { refresh } = await import(api[0].name);
     await refresh('recent', true, true);
   }, name);
   await page.locator('#events-body').getByText(name, { exact: true }).waitFor();

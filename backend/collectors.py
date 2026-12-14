@@ -1,6 +1,9 @@
-"""Bounded, dependency-free collectors for the existing HomeRadar process."""
+"""Bounded, dependency-free collectors for the HomeRadar process."""
 
-import fcntl
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import ipaddress
 import json
 import os
@@ -10,6 +13,7 @@ import struct
 import subprocess
 import threading
 import time
+from collections import deque
 from datetime import datetime, timezone
 
 
@@ -58,6 +62,8 @@ def command(args, timeout=2, env=None):
 
 
 def link_ipv4(interface):
+    if fcntl is None:
+        return None
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             name = struct.pack("256s", interface.encode()[:15])
@@ -121,28 +127,20 @@ class WPA:
         raise TimeoutError
 
 
-def wifi_link(interface):
-    try:
-        with WPA(interface) as wpa:
-            status = key_values(wpa.query("STATUS"))
-            mode = status.get("wpa_state")
-            if not mode:
-                return None
-            if mode != "COMPLETED":
-                return {"connected": False}
-            try:
-                signal = key_values(wpa.query("SIGNAL_POLL"))
-            except OSError:
-                signal = {}
-    except OSError:
+def parse_wpa_wifi(interface, status_raw, signal_raw=None):
+    status = key_values(status_raw or "")
+    mode = status.get("wpa_state")
+    if not mode:
         return None
+    if mode != "COMPLETED":
+        return {"connected": False}
+    signal = key_values(signal_raw or "")
     frequency = numeric(signal.get("FREQUENCY") or status.get("freq"))
     quality = None
     for line in (text("/proc/net/wireless", 8192) or "").splitlines():
         fields = line.split()
         if len(fields) >= 3 and fields[0] == interface + ":":
             try:
-                # Linux WEXT maximum varies by driver. Do not infer a percentage.
                 quality = float(fields[2].rstrip("."))
             except ValueError:
                 pass
@@ -152,6 +150,21 @@ def wifi_link(interface):
         "signal_dbm": numeric(signal.get("RSSI")), "rssi": numeric(signal.get("RSSI")),
         "bitrate_mbps": numeric(signal.get("LINKSPEED")), "signal_pct": None, "quality_raw": quality,
     }
+
+
+def wifi_link(interface, pre_fetched=None):
+    if isinstance(pre_fetched, dict) and pre_fetched.get("STATUS"):
+        return parse_wpa_wifi(interface, pre_fetched.get("STATUS"), pre_fetched.get("SIGNAL_POLL"))
+    try:
+        with WPA(interface) as wpa:
+            status_raw = wpa.query("STATUS")
+            try:
+                signal_raw = wpa.query("SIGNAL_POLL")
+            except OSError:
+                signal_raw = ""
+    except OSError:
+        return None
+    return parse_wpa_wifi(interface, status_raw, signal_raw)
 
 
 def nearby_points(response):
@@ -171,16 +184,17 @@ def nearby_points(response):
 
 
 class WifiScan:
-    def __init__(self, interface, enabled, events):
+    def __init__(self, interface, enabled, events, helper_scan=None):
         self.interface = interface
         self.enabled = enabled
         self.events = events
+        self.helper_scan = helper_scan
         self.lock = threading.Lock()
         self.last_start = None
         self.data = {"scanning": False, "scanned_at": None, "access_points": [], "error": None}
 
     def snapshot(self):
-        supported = self.enabled and os.path.exists(f"/run/wpa_supplicant/{self.interface}")
+        supported = self.enabled and (self.helper_scan is not None or os.path.exists(f"/run/wpa_supplicant/{self.interface}"))
         reason = None if supported else "部署配置已禁用无线扫描" if not self.enabled else "未找到无线控制接口"
         with self.lock:
             return {**self.data, "supported": supported, "reason": reason}
@@ -202,36 +216,47 @@ class WifiScan:
     def _scan(self):
         error = "无线驱动拒绝扫描"
         points = None
-        try:
-            with WPA(self.interface) as wpa:
-                if wpa.query("ATTACH").strip() == "OK":
-                    try:
-                        if wpa.query("SCAN").strip() == "OK":
-                            error = "等待无线扫描结果超时"
-                            deadline = time.monotonic() + 14
-                            while time.monotonic() < deadline:
-                                try:
-                                    event = wpa.sock.recv(4096).decode("utf-8", errors="replace")
-                                except socket.timeout:
-                                    continue
-                                if "CTRL-EVENT-SCAN-RESULTS" in event:
-                                    response = wpa.query("SCAN_RESULTS")
-                                    if response.startswith("bssid"):
-                                        points = nearby_points(response)
-                                        error = None
-                                    else:
-                                        error = "无法读取无线扫描结果"
-                                    break
-                                if "CTRL-EVENT-SCAN-FAILED" in event:
-                                    error = "无线驱动报告扫描失败"
-                                    break
-                    finally:
+        if self.helper_scan is not None and not os.access(f"/run/wpa_supplicant/{self.interface}", os.R_OK | os.W_OK):
+            try:
+                raw = self.helper_scan(self.interface)
+                if raw and raw.startswith("bssid"):
+                    points = nearby_points(raw)
+                    error = None
+                else:
+                    error = "无法读取无线扫描结果"
+            except Exception as exc:
+                error = str(exc)[:100] or "无线扫描失败"
+        else:
+            try:
+                with WPA(self.interface) as wpa:
+                    if wpa.query("ATTACH").strip() == "OK":
                         try:
-                            wpa.query("DETACH")
-                        except OSError:
-                            pass
-        except OSError:
-            error = "无线控制接口没有响应"
+                            if wpa.query("SCAN").strip() == "OK":
+                                error = "等待无线扫描结果超时"
+                                deadline = time.monotonic() + 14
+                                while time.monotonic() < deadline:
+                                    try:
+                                        event = wpa.sock.recv(4096).decode("utf-8", errors="replace")
+                                    except socket.timeout:
+                                        continue
+                                    if "CTRL-EVENT-SCAN-RESULTS" in event:
+                                        response = wpa.query("SCAN_RESULTS")
+                                        if response.startswith("bssid"):
+                                            points = nearby_points(response)
+                                            error = None
+                                        else:
+                                            error = "无法读取无线扫描结果"
+                                        break
+                                    if "CTRL-EVENT-SCAN-FAILED" in event:
+                                        error = "无线驱动报告扫描失败"
+                                        break
+                        finally:
+                            try:
+                                wpa.query("DETACH")
+                            except OSError:
+                                pass
+            except OSError:
+                error = "无线控制接口没有响应"
         with self.lock:
             self.data.update(scanning=False, error=error)
             if points is not None:
@@ -240,12 +265,51 @@ class WifiScan:
                     error or f"观察到 {len(points)} 个热点")
 
 
-class SystemSampler:
+class InterfaceSampler:
+    """Tracks independent byte counters and rates for a single Linux netdev."""
+
     def __init__(self, interface):
         self.interface = interface
+        self.previous = None
+
+    def read(self, now):
+        path = f"/sys/class/net/{self.interface}"
+        rx = numeric(text(path + "/statistics/rx_bytes"))
+        tx = numeric(text(path + "/statistics/tx_bytes"))
+        index = numeric(text(path + "/ifindex"))
+        if None in (rx, tx, index):
+            self.previous = None
+            return None
+        rx_rate = tx_rate = None
+        if self.previous is not None:
+            old_time, old_index, old_rx, old_tx = self.previous
+            dt = now - old_time
+            if old_index == index and rx >= old_rx and tx >= old_tx and 0 < dt <= 60:
+                rx_rate = round((rx - old_rx) / dt, 1)
+                tx_rate = round((tx - old_tx) / dt, 1)
+        self.previous = (now, index, rx, tx)
+        return {
+            "interface": self.interface,
+            "rx_bytes": rx,
+            "tx_bytes": tx,
+            "rx_bytes_per_sec": rx_rate,
+            "tx_bytes_per_sec": tx_rate,
+            "down_kbps": scaled(rx_rate, 1024),
+            "up_kbps": scaled(tx_rate, 1024),
+            "total_rx_mb": scaled(rx, 1024 ** 2),
+            "total_tx_mb": scaled(tx, 1024 ** 2),
+        }
+
+
+class SystemSampler:
+    def __init__(self, interface, wpa_provider=None):
+        self.interface = interface
+        self.wpa_provider = wpa_provider
         self.lock = threading.Lock()
         self.previous_cpu = None
-        self.previous_net = None
+        self.wlan_tracker = InterfaceSampler(interface)
+        self.tun_tracker = InterfaceSampler("tun0")
+        self.previous_net = None  # Kept for test compatibility
         self.last_wifi = -60
         self.wifi = None
         self.sampled = -60
@@ -339,14 +403,122 @@ class SystemSampler:
             self.previous_net = now, index, rx, tx
         else:
             self.previous_net = None
+
+        tun = self.tun_tracker.read(now)
         if now - self.last_wifi >= 25:
-            self.wifi = wifi_link(self.interface)
+            pre = self.wpa_provider() if self.wpa_provider else None
+            self.wifi = wifi_link(self.interface, pre)
             self.last_wifi = now
+
         return {"interface": self.interface, "ip": str(address.ip) if address else None,
                 "cidr": str(address.network) if address else None, "rx_bytes": rx, "tx_bytes": tx,
                 "rx_bytes_per_sec": rx_rate, "tx_bytes_per_sec": tx_rate, "wifi": self.wifi,
                 "down_kbps": scaled(rx_rate, 1024), "up_kbps": scaled(tx_rate, 1024),
-                "total_rx_mb": scaled(rx, 1024 ** 2), "total_tx_mb": scaled(tx, 1024 ** 2)}
+                "total_rx_mb": scaled(rx, 1024 ** 2), "total_tx_mb": scaled(tx, 1024 ** 2),
+                "tun": tun,
+                "traffic_note": "wlan0 为局域网物理接口计数，tun0 为代理隧道计数，二者存在重叠不可简单相加"}
+
+
+def percentile95(values):
+    """Nearest-rank P95. A smaller window cannot distinguish P95 from max."""
+    ordered = sorted(v for v in values if v is not None)
+    n = len(ordered)
+    return ordered[(95 * n + 99) // 100 - 1] if n >= 20 else None
+
+
+class QualitySampler:
+    """Lightweight serial ICMP quality monitor for local gateway & Mesh nodes."""
+
+    def __init__(self, events=None):
+        self.events = events
+        self.lock = threading.Lock()
+        self.windows = {}  # role -> {"target": ip, "samples": deque(maxlen=60), "fail_streak": int, "last_success_at": str}
+        self.latest = {"gateway": None, "mesh_node": None, "sampled_at": None}
+
+    @staticmethod
+    def ping_target(ip):
+        res = command(["ping", "-n", "-c", "3", "-i", "0.2", "-W", "1", ip],
+                      timeout=3.5, env={**os.environ, "LC_ALL": "C"})
+        if res is None:
+            return None
+        out = res.stdout + res.stderr
+        rtts = [float(m) for m in re.findall(r"time=([0-9.]+)\s*ms", out)]
+        loss_m = re.search(r"([0-9]+(?:\.[0-9]+)?)%\s*packet loss", out)
+        if not loss_m and len(rtts) != 3:
+            return None
+        loss = float(loss_m.group(1)) if loss_m else 0.0
+        if not rtts and loss < 100:
+            return None
+        avg = round(sum(rtts) / len(rtts), 2) if rtts else None
+        jitter = round(sum(abs(rtts[i] - rtts[i - 1]) for i in range(1, len(rtts))) / (len(rtts) - 1), 2) if len(rtts) >= 2 else (0.0 if len(rtts) == 1 else None)
+        return {"avg_ms": avg, "loss_pct": round(loss, 1), "jitter_ms": jitter, "rtts": rtts}
+
+    def sample(self, gateway_ip, mesh_ip=None):
+        targets = []
+        if gateway_ip:
+            targets.append(("gateway", gateway_ip))
+        if mesh_ip and mesh_ip != gateway_ip:
+            targets.append(("mesh_node", mesh_ip))
+
+        now_iso = timestamp()
+        now_ts = time.time()
+        results = {"gateway": None, "mesh_node": None, "sampled_at": now_iso}
+        for role, ip in targets:
+            probe = self.ping_target(ip)
+            with self.lock:
+                win = self.windows.get(role)
+                if not win or win["target"] != ip:
+                    win = {"target": ip, "samples": deque(maxlen=60), "fail_streak": 0, "last_success_at": None}
+                    self.windows[role] = win
+                if probe is None:
+                    # Local tool failures provide no evidence about reachability.
+                    win["fail_streak"] = 0
+                elif probe["avg_ms"] is not None:
+                    win["fail_streak"] = 0
+                    win["last_success_at"] = now_iso
+                    win["samples"].append({"ts": now_ts, "avg_ms": probe["avg_ms"], "loss_pct": probe["loss_pct"], "jitter_ms": probe["jitter_ms"]})
+                else:
+                    win["fail_streak"] += 1
+                    win["samples"].append({"ts": now_ts, "avg_ms": None, "loss_pct": 100.0, "jitter_ms": None})
+
+                valid_rtts = [s["avg_ms"] for s in win["samples"] if s["avg_ms"] is not None]
+                p95 = percentile95(valid_rtts)
+                avg_win = round(sum(valid_rtts) / len(valid_rtts), 2) if valid_rtts else None
+                loss_win = round(sum(s["loss_pct"] for s in win["samples"]) / len(win["samples"]), 1) if win["samples"] else None
+                span_sec = int(win["samples"][-1]["ts"] - win["samples"][0]["ts"]) if len(win["samples"]) >= 2 else 0
+
+                if win["fail_streak"] >= 2:
+                    status = "unreachable"
+                elif probe and ((probe["loss_pct"] or 0) > 0 or (probe["avg_ms"] or 0) >= 40):
+                    status = "degraded"
+                elif probe and probe["avg_ms"] is not None:
+                    status = "good"
+                else:
+                    status = "unknown"
+
+                results[role] = {
+                    "target": ip,
+                    "status": status,
+                    "avg_ms": probe["avg_ms"] if probe else None,
+                    "loss_pct": probe["loss_pct"] if probe else None,
+                    "jitter_ms": probe["jitter_ms"] if probe else None,
+                    "window_avg_ms": avg_win,
+                    "p95_ms": round(p95, 2) if p95 is not None else None,
+                    "window_loss_pct": loss_win,
+                    "samples": len(win["samples"]),
+                    "valid_samples": len(valid_rtts),
+                    "window_span_sec": span_sec,
+                    "sampled_at": now_iso,
+                    "last_success_at": win["last_success_at"],
+                }
+
+        with self.lock:
+            self.latest = results
+        return results
+
+    def snapshot(self):
+        with self.lock:
+            return dict(self.latest)
 
 
 def scaled(value, scale, digits=1):

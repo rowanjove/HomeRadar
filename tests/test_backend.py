@@ -247,7 +247,7 @@ class ReviewRegression(unittest.TestCase):
             root = Path(directory)
             (root / "key").write_text("test-key-not-used-in-production")
             node = Node(Namespace(web=directory, directory=directory, interface="lo", port=0, management_key_file=str(root / "key")))
-            self.assertEqual(node.login(chr(0xD800)), (401, None))
+            self.assertEqual(node.login({"key": chr(0xD800)}), (401, None, None))
 
     def test_real_http_activity_bulk_ack_and_legacy(self):
         from argparse import Namespace
@@ -286,11 +286,11 @@ class ReviewRegression(unittest.TestCase):
                     self.assertEqual(call("/api/device/acknowledge-all", {})[1]["acknowledged_count"], 1)
                     self.assertEqual(call("/api/device/acknowledge-all", {})[1]["acknowledged_count"], 0)
                     restored = Node(Namespace(web=directory, directory=directory, interface="lo", port=0, management_key_file=None))
-                    self.assertEqual(restored.lan.activity_view(), {"categories": []})
+                    self.assertEqual(restored.lan.activity_view(), {"categories": [], "quiet_hours": 6})
                     self.assertFalse(restored.lan.devices[MAC]["is_new"])
                     with patch("lan.atomic_json", side_effect=OSError):
                         self.assertEqual(call("/api/activity-settings", {"categories": ["phone"]})[0], 503)
-                    self.assertEqual(node.lan.activity_view(), {"categories": []})
+                    self.assertEqual(node.lan.activity_view(), {"categories": [], "quiet_hours": 6})
                 finally:
                     server.shutdown()
                     worker.join(2)

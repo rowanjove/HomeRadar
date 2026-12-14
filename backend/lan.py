@@ -13,6 +13,10 @@ from events import atomic_json
 
 MAC = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", re.I)
 CATEGORIES = {"router", "phone", "computer", "tv", "iot", "other"}
+CATEGORY_ORDER = ("router", "phone", "computer", "tv", "iot", "other")
+CONNECTIONS = {"wired", "wifi24", "wifi5", "wifi"}
+FLAP_TITLES = {"设备重新上线", "设备离线", "设备 IP 已变化"}
+ACTIVITY_QUIET = 6 * 3600
 DEVICE_HISTORY_LIMIT = 512
 DEVICE_HISTORY_DAYS = 30
 AUTO_PINGS_PER_SCAN = 5
@@ -34,6 +38,22 @@ def is_placeholder_name(name):
     if trimmed.lower() in {"unknown", "未知设备", "未知厂商", "private"}:
         return True
     return False
+
+
+def device_offline_threshold(device):
+    cat = (device.get("category") or "").lower()
+    conn = (device.get("connection") or "").lower()
+    name = (device.get("name") or device.get("detected_name") or "").lower()
+    # 移动手机/平板/穿戴设备：锁屏后 Wi-Fi 进入深度 DTIM 省电休眠，设为 15 分钟（900 秒）
+    if cat in {"phone", "tablet"} or any(k in name for k in ("phone", "iphone", "ipad", "pad", "watch", "k20", "k30")):
+        return 900
+    # Wi-Fi IoT 与电视等无线智能家居：心跳间隔较长，设为 10 分钟（600 秒）
+    if conn.startswith("wifi") or cat in {"iot", "tv"}:
+        return 600
+    # 有线设备与网络基础设施：不断电通常保持连通，设为 5 分钟（300 秒）
+    if conn == "wired" or cat in {"computer", "router"}:
+        return 300
+    return 600
 
 
 def infer_category(name):
@@ -133,26 +153,19 @@ def arp_records(payload, network):
 
 
 class LAN:
-    def __init__(self, interface, path, events, alert):
+    def __init__(self, interface, path, events, alert, arp_scan_fn=None):
         self.interface = interface
         self.path = Path(path)
         self.events = events
-        self.activity_path = self.path.with_name("homenode-activity-settings.json")
-        self.activity_lock = threading.Lock()
-        self.activity_categories = set(CATEGORIES)
-        if self.activity_path.exists():
-            saved = json.loads(self.activity_path.read_text(encoding="utf-8"))
-            categories = saved.get("categories")
-            if not isinstance(categories, list) or any(not isinstance(c, str) or c not in CATEGORIES for c in categories):
-                raise RuntimeError("HomeNode 活动设置无效")
-            self.activity_categories = set(categories)
         self.alert = alert
+        self.arp_scan_fn = arp_scan_fn
         self.lock = threading.RLock()
         self.persist_lock = threading.Lock()
         self.ping_lock = threading.Lock()
         self.ping_slots = threading.BoundedSemaphore(2)
         self.last_ping = -10
         self.devices = {}
+        self.gateway_mac = None
         self.last_scan = ""
         self.sampled_at = None
         self.scanning = False
@@ -167,6 +180,10 @@ class LAN:
         self.stopping = threading.Event()
         self.first_scan = True
         self.last_synced_router_sample = None
+        self.activity_path = self.path.with_name("activity-settings.json")
+        self.activity_categories = set(CATEGORIES) - {"iot"}
+        self.quiet_at = {}
+        self._load_activity()
         try:
             with self.path.open(encoding="utf-8") as stream:
                 stored = json.load(stream)
@@ -189,30 +206,63 @@ class LAN:
             pass
         except (OSError, ValueError):
             # A malformed database must not be silently overwritten on startup.
-            raise RuntimeError("HomeNode 设备库不可读取") from None
+            raise RuntimeError("HomeRadar 设备库不可读取") from None
+
+    def _load_activity(self):
+        try:
+            with self.activity_path.open(encoding="utf-8") as stream:
+                stored = json.load(stream)
+            chosen = stored.get("categories") if isinstance(stored, dict) else None
+            if isinstance(chosen, list) and all(isinstance(item, str) and item in CATEGORIES for item in chosen):
+                self.activity_categories = set(chosen)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError):
+            print("[!] HomeRadar 活动类别设置不可读取，使用默认值", flush=True)
 
     def activity_view(self):
-        with self.activity_lock:
-            return {"categories": sorted(self.activity_categories)}
+        with self.lock:
+            chosen = set(self.activity_categories)
+        return {"categories": [item for item in CATEGORY_ORDER if item in chosen], "quiet_hours": ACTIVITY_QUIET // 3600}
 
     def set_activity_categories(self, categories):
-        if not isinstance(categories, list) or any(not isinstance(c, str) or c not in CATEGORIES for c in categories):
-            return 400, {"error": "活动设备分类无效"}
-        with self.activity_lock:
-            values = set(categories)
-            try:
-                atomic_json(self.activity_path, {"categories": sorted(values)})
-            except OSError:
-                return 503, {"error": "活动设置保存失败"}
-            self.activity_categories = values
-            return 200, {"categories": sorted(values)}
+        if not isinstance(categories, list) or any(not isinstance(item, str) or item not in CATEGORIES for item in categories):
+            return 400, {"error": "活动类别无效"}
+        chosen = [item for item in CATEGORY_ORDER if item in categories]
+        try:
+            atomic_json(self.activity_path, {"categories": chosen}, mode=0o600, compact=True)
+        except OSError:
+            return 503, {"error": "活动设置保存失败"}
+        with self.lock:
+            self.activity_categories = set(chosen)
+        return 200, self.activity_view()
 
     def activity_filter(self):
-        with self.activity_lock:
-            categories = set(self.activity_categories)
         with self.lock:
-            devices = {mac: row.get("category", "other") for mac, row in self.devices.items()}
-        return lambda item: item.get("type") != "device" or devices.get(item.get("device"), "other") in categories
+            allowed = set(self.activity_categories)
+            categories = {mac: device.get("category") for mac, device in self.devices.items()}
+
+        def include(item):
+            if item.get("type") != "device":
+                return True
+            category = categories.get(item.get("device"), "other")
+            return category in allowed if category in CATEGORIES else "other" in allowed
+
+        return include
+
+    def _allow_flap(self, mac, device, title, now):
+        if title not in FLAP_TITLES:
+            return True
+        category = device.get("category")
+        if category not in CATEGORIES:
+            category = "other"
+        if category in self.activity_categories:
+            return True
+        last = self.quiet_at.get(mac)
+        if last is not None and now - last < ACTIVITY_QUIET:
+            return False
+        self.quiet_at[mac] = now
+        return True
 
     def persist(self):
         try:
@@ -279,23 +329,34 @@ class LAN:
         key = mac.lower()
         name = data.get("name")
         category = data.get("category")
+        vendor = data.get("vendor")
+        connection = data.get("connection")
         if "name" in data and (not isinstance(name, str) or not name.strip() or
                                len(name.strip()) > 40 or any(ord(char) < 32 or ord(char) == 127 for char in name)):
             return 400, {"error": "设备名称需为 1–40 个字符"}
+        if "vendor" in data and (not isinstance(vendor, str) or len(vendor.strip()) > 40 or
+                                 any(ord(char) < 32 or ord(char) == 127 for char in vendor)):
+            return 400, {"error": "设备品牌需为 0–40 个字符"}
         if "category" in data and (not isinstance(category, str) or category not in CATEGORIES):
             return 400, {"error": "未知设备分类"}
+        if "connection" in data and connection not in CONNECTIONS | {"auto"}:
+            return 400, {"error": "未知连接方式"}
         if "clear_new" in data and not isinstance(data["clear_new"], bool):
             return 400, {"error": "确认字段格式不正确"}
-        for field in ("name", "category"):
+        for field in ("name", "category", "vendor", "connection"):
             if "expected_" + field in data and not isinstance(data["expected_" + field], str):
                 return 400, {"error": "记录版本格式不正确"}
         with self.lock:
             device = self.devices.get(key)
             if device is None:
                 return 404, {"error": "设备记录不存在"}
-            for field in ("name", "category"):
+            for field in ("name", "category", "vendor"):
                 expected = "expected_" + field
                 if expected in data and (device.get(field) or "") != data[expected]:
+                    return 409, {"error": "设备已在另一个会话修改，请关闭详情后重新打开"}
+            if "expected_connection" in data:
+                current_connection = device.get("connection") if device.get("connection_source") == "user" else "auto"
+                if current_connection != data["expected_connection"]:
                     return 409, {"error": "设备已在另一个会话修改，请关闭详情后重新打开"}
             new_records = self.devices.copy()
             if delete:
@@ -306,14 +367,25 @@ class LAN:
                 updated = dict(device)
                 if name is not None:
                     updated.update(name=name.strip(), name_source="user")
+                if "vendor" in data:
+                    if vendor.strip():
+                        updated.update(vendor=vendor.strip(), vendor_source="user")
+                    else:
+                        updated.pop("vendor_source", None)
+                        updated["vendor"] = ""
                 if category is not None:
                     updated.update(category=category, category_source="user")
+                if connection == "auto":
+                    updated.pop("connection", None)
+                    updated.pop("connection_source", None)
+                elif connection in CONNECTIONS:
+                    updated.update(connection=connection, connection_source="user")
                 if data.get("clear_new"):
                     updated["is_new"] = False
                 if updated == device:
                     return 200, {"status": "ok", "device": device}
                 new_records[key] = updated
-                title = "更新设备资料" if name is not None or category is not None else "确认新设备"
+                title = "更新设备资料" if any(field in data for field in ("name", "category", "vendor", "connection")) else "确认新设备"
                 response = {"status": "ok", "device": updated}
             old_records = self.devices
             self.devices = new_records
@@ -333,22 +405,21 @@ class LAN:
         self.events.record("device", title, device_label(new_records.get(key, device)), device=key)
         return 200, response
 
-    def acknowledge_all(self):
+    def acknowledge_new(self):
         with self.lock:
-            updated = False
-            new_records = self.devices.copy()
-            count = 0
-            for key, dev in self.devices.items():
-                if dev.get("is_new"):
-                    d = dict(dev)
-                    d["is_new"] = False
-                    new_records[key] = d
-                    updated = True
-                    count += 1
-            if not updated:
-                return 200, {"status": "ok", "acknowledged_count": 0}
+            changed = []
+            records = self.devices.copy()
+            for key, device in self.devices.items():
+                if not device.get("is_new"):
+                    continue
+                updated = dict(device)
+                updated["is_new"] = False
+                records[key] = updated
+                changed.append(key)
+            if not changed:
+                return 200, {"status": "ok", "updated": 0, "acknowledged_count": 0}
             old_records = self.devices
-            self.devices = new_records
+            self.devices = records
             self.revision += 1
             revision = self.revision
             self.dirty = True
@@ -362,8 +433,13 @@ class LAN:
                     self.persisted_revision = self.revision
                     self.dirty = False
             return 503, {"error": "设备记录保存失败"}
-        self.events.record("device", "全部标记已知", f"已确认 {count} 台新设备")
-        return 200, {"status": "ok", "acknowledged_count": count}
+        self.events.record("device", "标记已知设备", f"已确认 {len(changed)} 台新设备")
+        return 200, {"status": "ok", "updated": len(changed), "acknowledged_count": len(changed)}
+
+    def device_category(self, mac):
+        with self.lock:
+            d = self.devices.get((mac or "").lower())
+            return d.get("category") if d else None
 
     def sync_router_data(self, connections, sampled_at=None):
         if not connections or not isinstance(connections, dict):
@@ -376,34 +452,37 @@ class LAN:
             for mac, info in connections.items():
                 if not isinstance(info, dict):
                     continue
-                r_name = (info.get("name") or "").strip()
-                if not r_name or MAC.fullmatch(r_name):
-                    continue
                 mac_key = mac.lower()
                 device = records.get(mac_key)
                 if device is None:
                     continue
                 device = dict(device)
                 changed = False
-                if device.get("name_source") != "user":
-                    if is_placeholder_name(device.get("name")) or device.get("name_source") == "router":
-                        if device.get("name") != r_name:
-                            device["name"] = r_name
-                            device["name_source"] = "router"
+                r_name = (info.get("name") or "").strip()
+                if r_name and not MAC.fullmatch(r_name):
+                    if device.get("name_source") != "user":
+                        if is_placeholder_name(device.get("name")) or device.get("name_source") == "router":
+                            if device.get("name") != r_name:
+                                device["name"] = r_name
+                                device["name_source"] = "router"
+                                changed = True
+                    if not device.get("detected_name") or is_placeholder_name(device.get("detected_name")):
+                        device["detected_name"] = r_name
+                        changed = True
+                    if device.get("category_source") != "user" and (device.get("category") in {None, "", "other"} or device.get("name_source") == "router"):
+                        inferred = infer_category(r_name)
+                        if inferred and inferred in CATEGORIES and inferred != device.get("category"):
+                            device["category"] = inferred
                             changed = True
-                if not device.get("detected_name") or is_placeholder_name(device.get("detected_name")):
-                    device["detected_name"] = r_name
+                    if device.get("vendor_source") != "user" and device.get("vendor") in {None, "", "未知厂商", "Private"}:
+                        v = infer_vendor(r_name)
+                        if v and v != device.get("vendor"):
+                            device["vendor"] = v
+                            changed = True
+                link = info.get("connection")
+                if device.get("connection_source") != "user" and link in CONNECTIONS and device.get("connection") != link:
+                    device["connection"] = link
                     changed = True
-                if device.get("category_source") != "user" and (device.get("category") in {None, "", "other"} or device.get("name_source") == "router"):
-                    inferred = infer_category(r_name)
-                    if inferred and inferred in CATEGORIES and inferred != device.get("category"):
-                        device["category"] = inferred
-                        changed = True
-                if device.get("vendor") in {None, "", "未知厂商", "Private"}:
-                    v = infer_vendor(r_name)
-                    if v and v != device.get("vendor"):
-                        device["vendor"] = v
-                        changed = True
                 if changed:
                     records[mac_key] = device
                     updated_count += 1
@@ -415,7 +494,7 @@ class LAN:
                 self.last_synced_router_sample = sampled_at
         if updated_count > 0:
             self.persist()
-            self.events.record("network", "同步主路由设备名称", f"已更新 {updated_count} 台设备的名称或分类")
+            self.events.record("network", "同步主路由设备", f"已更新 {updated_count} 台设备的名称、分类或连接方式")
         return updated_count
 
     def start_scan(self, manual):
@@ -437,7 +516,7 @@ class LAN:
     def background(self):
         while not self.stopping.is_set():
             self.start_scan(False)
-            self.stopping.wait(60)
+            self.stopping.wait(180)
 
     def _scan(self, manual):
         error = None
@@ -456,11 +535,16 @@ class LAN:
         address = link_ipv4(self.interface)
         if not address or address.network.num_addresses > 1024:
             raise RuntimeError("当前网卡缺少可安全扫描的 IPv4 网段")
-        result = command(["arp-scan", "-I", self.interface, "-l", "-r", "1", "-t", "150"], timeout=13)
-        if not result or result.returncode != 0:
-            raise RuntimeError("ARP 探测失败或超时")
-        found = arp_records(result.stdout, address.network)
+        if self.arp_scan_fn is not None:
+            stdout = self.arp_scan_fn(self.interface)
+        else:
+            result = command(["arp-scan", "-I", self.interface, "-l", "-r", "1", "-t", "300"], timeout=13)
+            if not result or result.returncode != 0:
+                raise RuntimeError("ARP 探测失败或超时")
+            stdout = result.stdout
+        found = arp_records(stdout, address.network)
         gateway = default_gateway(self.interface)
+        gw_mac = next((m for m, (ip, _) in found.items() if ip == gateway), None) if gateway else None
         self_mac = (text(f"/sys/class/net/{self.interface}/address", 100) or "").strip().lower()
         if MAC.fullmatch(self_mac):
             found[self_mac] = (str(address.ip), "本节点")
@@ -497,7 +581,7 @@ class LAN:
                     title = "发现新设备"
                 else:
                     device = dict(old)
-                    if not device.get("vendor") or device["vendor"] == "未知厂商":
+                    if device.get("vendor_source") != "user" and (not device.get("vendor") or device["vendor"] == "未知厂商"):
                         device["vendor"] = vendor
                     title = "设备重新上线" if old.get("status") == "offline" else "设备 IP 已变化" if old.get("ip") != ip else None
                 device.update(ip=ip, status="online", last_seen=legacy, last_seen_at=at)
@@ -508,15 +592,27 @@ class LAN:
                 elif old is None or old.get("ip") != ip:
                     device.update(latency_ms=None, latency_source=None, ping_result=None, latency_sampled_at=None)
                 records[mac] = device
-                if title:
+                if title and self._allow_flap(mac, device, title, now):
                     transitions.append({"type": "device", "title": title, "detail": device_label(device), "device": mac, "at": at})
                 if old is None and not self.first_scan and mac != self_mac:
                     alerts.append((ip, mac, device_label(device), vendor))
             for key, device in self.devices.items():
                 seen_at = epoch(device.get("last_seen_at") or device.get("last_seen"))
-                if key not in found and device.get("status") != "offline" and seen_at and now - seen_at > 180:
+                threshold = device_offline_threshold(device)
+                if key not in found and device.get("status") != "offline" and seen_at and now - seen_at > threshold:
+                    ip = device.get("ip")
+                    if ip:
+                        ping_stat, ping_lat = probe(ip)
+                        if ping_stat == "ok":
+                            device_up = dict(device)
+                            device_up.update(status="online", last_seen=legacy, last_seen_at=at,
+                                             latency_ms=ping_lat, latency_source="icmp", ping_result="ok",
+                                             latency_sampled_at=at)
+                            records[key] = device_up
+                            continue
                     records[key] = {**device, "status": "offline"}
-                    transitions.append({"type": "device", "title": "设备离线", "detail": device_label(device), "device": key, "at": at})
+                    if self._allow_flap(key, device, "设备离线", now):
+                        transitions.append({"type": "device", "title": "设备离线", "detail": device_label(device), "device": key, "at": at})
             cutoff = now - DEVICE_HISTORY_DAYS * 86400
             def user_maintained(device):
                 return (device.get("name_source") == "user" or bool(device.get("name")) or
@@ -537,6 +633,17 @@ class LAN:
             self.last_scan, self.sampled_at, self.first_scan = legacy, at, False
         if persist_now:
             self.persist()
+        if gw_mac:
+            if self.gateway_mac and self.gateway_mac != gw_mac:
+                transitions.append({
+                    "type": "network",
+                    "title": "默认网关 MAC 地址变化",
+                    "detail": f"网关 {gateway} MAC 由 {self.gateway_mac} 变为 {gw_mac}（保守告警，未自动阻断）",
+                    "severity": "warn",
+                    "dedup_key": f"gw-mac-{gateway}",
+                    "at": at,
+                })
+            self.gateway_mac = gw_mac
         if manual:
             transitions.append({"type": "network", "title": "完成局域网扫描", "detail": f"观察到 {len(found)} 台设备", "at": at})
         self.events.record_many(transitions)

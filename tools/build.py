@@ -5,7 +5,7 @@ import gzip
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("index.html", "app.css", "mark.svg", "js/app.js", "js/api.js", "js/ui.js", "js/devices.js", "js/monitor.js", "js/activity.js")
+FILES = ("index.html", "app.css", "mark.svg", "js/app.js", "js/api.js", "js/ui.js", "js/devices.js", "js/monitor.js", "js/activity.js", "js/ops.js")
 BUDGETS = {".js": 90_000, ".css": 30_000, ".html": 15_000, ".svg": 10_000}
 
 

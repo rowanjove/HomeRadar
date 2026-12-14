@@ -1,5 +1,5 @@
-import { badge, empty, escape, icon, link, panel, shown, time } from './ui.js';
-import { options } from './devices.js';
+import { badge, empty, escape, icon, link, panel, shown, time } from './ui.js?v=2.1.0-rc.3';
+import { options } from './devices.js?v=2.1.0-rc.3';
 
 export const eventTypes = { device: '设备', network: '网络', system: '系统', service: '服务', automation: '自动化' };
 const eventIcons = { device: 'devices', network: 'network', system: 'chip', service: 'services', automation: 'clock' };
@@ -11,15 +11,15 @@ export function eventList(events, error, compact = false) {
     error ? '' : '新设备、网络扫描和服务变化会记录在这里。');
   return `<ol class="event-list ${compact ? 'compact' : ''}">${events.map(event => `<li>
     <span class="event-icon">${icon(eventIcons[event.type] ?? 'activity')}</span>
-    <div><strong>${shown(event.title)}</strong>${event.detail ? `<p>${shown(event.detail)}</p>` : ''}</div>
+    <div><strong>${shown(event.title)}${event.count > 1 ? ` <small class="new-tag">×${event.count}</small>` : ''}</strong>${event.detail ? `<p>${shown(event.detail)}</p>` : ''}</div>
     <div class="event-meta"><span>${eventTypes[event.type] ?? '其他'}</span><time class="mono">${time(event.at, true)}</time></div>
   </li>`).join('')}</ol>`;
 }
 
-export function eventsPanel(preview, selected) {
-  return panel('events-panel', '最近活动', preview ? '' : '保留最近 30 天内至多 1,000 条事件', `
+export function eventsPanel(preview, selected, severity = 'all') {
+  return panel('events-panel', '最近活动', preview ? '' : '保留最近 30 天内至多 1,000 条事件（支持防抖去重与分类过滤）', `
     <div class="panel-body" id="events-body"></div>${preview ? '' : '<div class="panel-foot"><span id="event-count"></span><button id="events-more" class="button" hidden>加载更多</button></div>'}`,
-  preview ? link('activity', '查看记录') : `<select id="event-type" aria-label="活动分类">${options({ all: '全部类型', ...eventTypes }, selected)}</select>`);
+  preview ? link('activity', '查看记录') : `<div class="head-actions"><select id="event-type" aria-label="活动分类">${options({ all: '全部类型', ...eventTypes }, selected)}</select><select id="event-severity" aria-label="严重级别">${options({ all: '全部级别', info: '信息', warn: '警告', error: '异常' }, severity)}</select></div>`);
 }
 
 const serviceNames = { singbox: 'sing-box', picoclaw: 'PicoClaw', dailycheckin: '每日自动签到', pushplus: 'PushPlus' };

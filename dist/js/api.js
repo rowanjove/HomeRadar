@@ -8,21 +8,35 @@ export class ApiError extends Error {
 
 const inflight = new Map();
 const channels = new Map();
+let csrfToken = null;
 const messages = {
   401: '管理操作需要登录', 403: '服务器拒绝此次操作', 404: '采集接口未部署',
   409: '记录已变化或任务正在运行，请刷新后重试', 429: '操作过于频繁，请稍后重试',
+  507: '设备磁盘空间严重不足，操作已拒绝',
 };
 
-export function request(path, { method = 'GET', body, timeout = 8000 } = {}) {
+export function setCsrfToken(token) {
+  csrfToken = token || null;
+}
+
+export function getCsrfToken() {
+  return csrfToken;
+}
+
+export function request(path, { method = 'GET', body, timeout = path.startsWith('/api/v2/') ? (method === 'GET' ? 14000 : 32000) : 8000 } = {}) {
   const key = method + ' ' + path;
-  if (inflight.has(key)) return inflight.get(key).promise;
+  if (method === 'GET' && inflight.has(key)) return inflight.get(key).promise;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
+  const headers = { Accept: 'application/json' };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (method !== 'GET' && csrfToken) headers['X-CSRF-Token'] = csrfToken;
+
   const promise = (async () => {
     try {
       const response = await fetch(path, {
         method, signal: controller.signal, cache: 'no-store', credentials: 'same-origin',
-        headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        headers,
         body: body === undefined ? undefined : JSON.stringify(body),
       });
       const data = await response.json().catch(() => null);
@@ -34,13 +48,14 @@ export function request(path, { method = 'GET', body, timeout = 8000 } = {}) {
       return data;
     } catch (error) {
       if (error instanceof ApiError) throw error;
-      throw new ApiError(controller.signal.aborted ? '请求超时' : '无法连接设备', 0);
+      const reason = controller.signal.aborted ? '请求超时' : '无法连接设备';
+      throw new ApiError(method === 'GET' ? reason : reason + '，结果未确认，请先刷新核对', 0);
     } finally {
       clearTimeout(timer);
-      inflight.delete(key);
+      if (method === 'GET') inflight.delete(key);
     }
   })();
-  inflight.set(key, { controller, promise });
+  if (method === 'GET') inflight.set(key, { controller, promise });
   return promise;
 }
 
