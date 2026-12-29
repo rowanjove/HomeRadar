@@ -362,9 +362,77 @@ def validate_config(raw, base=None):
     return cfg
 
 
+class XiaomiMeshCollector:
+    """Read-only RA74/RA81 data adapter. Binding owns authentication and the polling lock."""
+
+    def discover(self, host, identity, token, interface):
+        topo = api_get(host, identity, token, "/api/misystem/topo_graph", label="主路由")
+        return parse_topo_nodes(topo, host, interface)
+
+    def read_main(self, main, interface):
+        host, identity, token = main["ip"], main["identity"], main["token"]
+        # 1. Serial read-only GETs on main router (reusing existing session)
+        devicelist = api_get(host, identity, token, "/api/misystem/devicelist", label="主路由")
+        status_data = api_get(host, identity, token, "/api/misystem/status", label="主路由")
+        try:
+            topo_data = api_get(host, identity, token, "/api/misystem/topo_graph", label="主路由")
+        except RouterError:
+            topo_data = {}
+        try:
+            wifi_detail = api_get(host, identity, token, "/api/xqnetwork/wifi_detail_all", label="主路由")
+        except RouterError:
+            wifi_detail = {}
+        try:
+            main_stas = parse_connect_devices(
+                api_get(host, identity, token, "/api/xqnetwork/wifi_connect_devices", label="主路由"))
+            main_sta_ok = True
+        except RouterError:
+            main_stas = {}
+            main_sta_ok = False
+
+        base_devices, device_count, traffic_count = make_base_devices(devicelist, status_data)
+        topo_nodes = parse_topo_nodes(topo_data, host, interface)
+
+        node_ids = {node["id"] for node in topo_nodes}
+        node_mac_to_id = {}
+        # Map leaf parent MACs reported in main router devicelist
+        for item in (devicelist.get("list") or []):
+            if not isinstance(item, dict):
+                continue
+            imac = item.get("mac")
+            if not isinstance(imac, str) or not MAC.fullmatch(imac):
+                continue
+            ips = item.get("ip") if isinstance(item.get("ip"), list) else []
+            for entry in ips:
+                if isinstance(entry, dict) and entry.get("ip") in node_ids:
+                    node_mac_to_id[imac.lower()] = entry["ip"]
+
+        return {
+            "devices": (base_devices, device_count, traffic_count),
+            "nodes": topo_nodes, "node_macs": node_mac_to_id,
+            "stations": main_stas, "stations_ok": main_sta_ok,
+            "vitals": parse_node_vitals(status_data), "radios": parse_wifi_detail(wifi_detail),
+            "wan": parse_wan_traffic(status_data), "signal_scale": "xiaomi_raw",
+            "signal_note": "路由器官方信号分值（非 dBm）",
+        }
+
+    def read_leaf(self, lip, session, label):
+        leaf_status = api_get(lip, session["identity"], session["token"], "/api/misystem/status", label=label)
+        try:
+            leaf_wifi = api_get(lip, session["identity"], session["token"], "/api/xqnetwork/wifi_detail_all", label=label)
+        except RouterError:
+            leaf_wifi = {}
+        leaf_stas = parse_connect_devices(
+            api_get(lip, session["identity"], session["token"], "/api/xqnetwork/wifi_connect_devices", label=label))
+        leaf_vitals = parse_node_vitals(leaf_status)
+        leaf_radios = parse_wifi_detail(leaf_wifi)
+        return leaf_vitals, leaf_radios, leaf_stas
+
+
 class RouterBinding:
     def __init__(self, interface, events=None, config_path=None, on_sync=None,
-                 session_cache_path=None, category_fn=None, on_config_snapshot=None):
+                 session_cache_path=None, category_fn=None, on_config_snapshot=None, collector=None):
+        self.collector = collector if collector is not None else XiaomiMeshCollector()
         self.interface = interface
         self.events = events
         self.config_path = Path(config_path) if config_path else None
@@ -603,35 +671,13 @@ class RouterBinding:
 
     def _collect_mesh_locked(self):
         """Serially poll main router + authenticated Mesh leaf nodes via unicast HTTPS."""
-        main = self.binding["main"]
-        host = main["ip"]
-        identity = main["identity"]
-        token = main["token"]
         cfg = dict(self.config)
         now = time.time()
         at = timestamp(now)
-
-        # 1. Serial read-only GETs on main router (reusing existing session)
-        devicelist = api_get(host, identity, token, "/api/misystem/devicelist", label="主路由")
-        status_data = api_get(host, identity, token, "/api/misystem/status", label="主路由")
-        try:
-            topo_data = api_get(host, identity, token, "/api/misystem/topo_graph", label="主路由")
-        except RouterError:
-            topo_data = {}
-        try:
-            wifi_detail = api_get(host, identity, token, "/api/xqnetwork/wifi_detail_all", label="主路由")
-        except RouterError:
-            wifi_detail = {}
-        try:
-            main_stas = parse_connect_devices(
-                api_get(host, identity, token, "/api/xqnetwork/wifi_connect_devices", label="主路由"))
-            main_sta_ok = True
-        except RouterError:
-            main_stas = {}
-            main_sta_ok = False
-
-        base_devices, device_count, traffic_count = make_base_devices(devicelist, status_data)
-        topo_nodes = parse_topo_nodes(topo_data, host, self.interface)
+        sample = self.collector.read_main(self.binding["main"], self.interface)
+        base_devices, device_count, traffic_count = sample["devices"]
+        topo_nodes = sample["nodes"]
+        main_stas, main_sta_ok = sample["stations"], sample["stations_ok"]
 
         node_summaries = []
         node_meta_by_id = {}
@@ -641,8 +687,8 @@ class RouterBinding:
         all_mesh_nodes_ok = main_sta_ok
 
         main_meta = topo_nodes[0]
-        main_vitals = parse_node_vitals(status_data)
-        main_radios = parse_wifi_detail(wifi_detail)
+        main_vitals = sample["vitals"]
+        main_radios = sample["radios"]
         main_24 = sum(1 for v in main_stas.values() if v["band"] == "wifi24")
         main_5 = sum(1 for v in main_stas.values() if v["band"] == "wifi5")
         main_summary = {
@@ -685,15 +731,7 @@ class RouterBinding:
                 node_meta_by_id[leaf["id"]] = summary
                 continue
             try:
-                leaf_status = api_get(lip, session["identity"], session["token"], "/api/misystem/status", label=label)
-                try:
-                    leaf_wifi = api_get(lip, session["identity"], session["token"], "/api/xqnetwork/wifi_detail_all", label=label)
-                except RouterError:
-                    leaf_wifi = {}
-                leaf_stas = parse_connect_devices(
-                    api_get(lip, session["identity"], session["token"], "/api/xqnetwork/wifi_connect_devices", label=label))
-                leaf_vitals = parse_node_vitals(leaf_status)
-                leaf_radios = parse_wifi_detail(leaf_wifi)
+                leaf_vitals, leaf_radios, leaf_stas = self.collector.read_leaf(lip, session, label)
                 c24 = sum(1 for v in leaf_stas.values() if v["band"] == "wifi24")
                 c5 = sum(1 for v in leaf_stas.values() if v["band"] == "wifi5")
                 summary = {
@@ -717,21 +755,11 @@ class RouterBinding:
                 node_summaries.append(summary)
                 node_meta_by_id[leaf["id"]] = summary
 
-        # Map leaf parent MACs reported in main router devicelist
-        for item in (devicelist.get("list") or []):
-            if not isinstance(item, dict):
-                continue
-            imac = item.get("mac")
-            if not isinstance(imac, str) or not MAC.fullmatch(imac):
-                continue
-            ips = item.get("ip") if isinstance(item.get("ip"), list) else []
-            for entry in ips:
-                if isinstance(entry, dict) and entry.get("ip") in node_meta_by_id:
-                    node_mac_to_id[imac.lower()] = entry["ip"]
+        node_mac_to_id.update(sample["node_macs"])
 
         wireless_clients, sticky_clients = self._evaluate_wireless_locked(
             now, at, base_devices, node_observations, node_meta_by_id, node_mac_to_id,
-            all_mesh_nodes_ok, cfg)
+            all_mesh_nodes_ok, cfg, signal_scale=sample["signal_scale"])
 
         wireless_by_mac = {item["mac"]: item for item in wireless_clients}
         for mac, dev in base_devices.items():
@@ -740,7 +768,7 @@ class RouterBinding:
 
         roams_24h = sum(1 for ev in self.recent_roams if ev.get("kind") == "node_roam" and now - ev.get("ts", 0) <= 86400)
         band_switches_24h = sum(1 for ev in self.recent_roams if ev.get("kind") == "band_switch" and now - ev.get("ts", 0) <= 86400)
-        wan_traffic = parse_wan_traffic(status_data)
+        wan_traffic = sample["wan"]
         config_snapshots = [
             {"node_id": main_meta["id"], "node_label": main_summary["label"],
              "snapshot": extract_non_sensitive_config(main_vitals, main_radios)}
@@ -756,8 +784,8 @@ class RouterBinding:
             "sampled_at": at,
             "complete": all_mesh_nodes_ok,
             "warning": "；".join(warnings) if warnings else None,
-            "signal_scale": "xiaomi_raw",
-            "signal_note": "路由器官方信号分值（非 dBm）",
+            "signal_scale": sample["signal_scale"],
+            "signal_note": sample["signal_note"],
             "config": cfg,
             "wan": wan_traffic,
             "summary": {
@@ -787,7 +815,7 @@ class RouterBinding:
         }
 
     def _evaluate_wireless_locked(self, now, at, base_devices, node_observations, node_meta_by_id,
-                                  node_mac_to_id, all_mesh_nodes_ok, cfg):
+                                  node_mac_to_id, all_mesh_nodes_ok, cfg, signal_scale="xiaomi_raw"):
         observed = {}
         for node_id, stas in node_observations.items():
             for mac, info in stas.items():
@@ -990,7 +1018,7 @@ class RouterBinding:
                 "band_label": BAND_LABELS.get(tr["band"], tr["band"]),
                 "signal_score": curr_signal,
                 "signal_level": signal_level(curr_signal, weak_th, recover_th),
-                "signal_scale": "xiaomi_raw",
+                "signal_scale": signal_scale,
                 "handoff_overlap": ambiguous,
                 "node_since": timestamp(tr["node_since"]),
                 "node_dwell_sec": dwell_sec,
@@ -1107,7 +1135,7 @@ class RouterBinding:
             "sampled_at": snapshot["sampled_at"],
             "device": row,
             "roam_history": roam_history,
-            "signal_scale": "xiaomi_raw",
+            "signal_scale": snapshot.get("mesh", {}).get("signal_scale", "xiaomi_raw"),
             "config": dict(self.config),
             "error": self.error,
         }
@@ -1181,8 +1209,7 @@ class RouterBinding:
                 identity, token, hw = authenticate(host, user, password, SUPPORTED_MAIN, label="主路由")
                 leaves = {}
                 try:
-                    topo = api_get(host, identity, token, "/api/misystem/topo_graph", label="主路由")
-                    topo_nodes = parse_topo_nodes(topo, host, self.interface)
+                    topo_nodes = self.collector.discover(host, identity, token, self.interface)
                 except RouterError:
                     topo_nodes = []
                 for leaf in topo_nodes[1:]:
