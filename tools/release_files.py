@@ -12,6 +12,7 @@ FILES = (
     'dist/js/ops.js.gz',
     'tests/test_v2.py',
     'tests/test_history.py',
+    'tests/test_router_collector.py',
     'tests/test_management_recovery.py',
     'tests/test_responsiveness.py',
     'tests/management.mjs',
