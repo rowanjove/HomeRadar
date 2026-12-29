@@ -1,4 +1,4 @@
-import { badge, bytes, categories, empty, escape, icon, measure, panel, rate, relative, shown, time } from './ui.js?v=2.1.0-rc.3';
+import { badge, bytes, categories, empty, escape, icon, measure, panel, rate, relative, shown, time } from './ui.js?v=2.1.0';
 
 export const deviceName = device => device.name?.trim() || device.detected_name || device.hostname || device.ip || device.mac || '未识别设备';
 export const deviceKey = device => String(device.id || device.mac?.toLowerCase() || device.ip || '');

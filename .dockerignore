@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!backend/
+!backend/*.py
+!dist/
+!dist/**
+**/__pycache__/

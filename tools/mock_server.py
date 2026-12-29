@@ -122,7 +122,7 @@ class Mock(SimpleHTTPRequestHandler):
             if route == "/api/activity-settings":
                 return self.result({"categories": []}, envelope=True)
             if route == "/api/health":
-                return self.result({"mode": "mock", "version": "2.1.0-rc.3", "management_auth": False, "management_unlocked": True, "secure_channel": True, "resource_level": "normal"}, envelope=True)
+                return self.result({"mode": "mock", "version": "2.1.0", "management_auth": False, "management_unlocked": True, "secure_channel": True, "resource_level": "normal"}, envelope=True)
             if route == "/api/auth/challenge":
                 return self.result({"nonce": "mocknonce", "auth_required": False}, envelope=True)
             if route == "/api/v2/bootstrap":

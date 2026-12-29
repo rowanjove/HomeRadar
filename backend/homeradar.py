@@ -364,7 +364,7 @@ def accepts_gzip(value):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "HomeRadar/2.1.0-rc.3"
+    server_version = "HomeRadar/2.1.0"
     sys_version = ""
 
     @property
@@ -558,7 +558,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/health":
             sess = node.auth.session_info(self.headers)
             return self.data({
-                "version": "2.1.0-rc.3",
+                "version": "2.1.0",
                 "mode": "node",
                 "management_auth": node.key is not None,
                 "management_unlocked": sess["authenticated"],

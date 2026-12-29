@@ -1,6 +1,6 @@
 # HomeRadar
 
-[简体中文](README.md) · [Download 2.1.0 RC3](https://github.com/rowanjove/HomeRadar/releases/tag/v2.1.0-rc.3) · [Linux setup](docs/DEPLOY.md) · [API](docs/API.md)
+[简体中文](README.md) · [Download 2.1.0](https://github.com/rowanjove/HomeRadar/releases/tag/v2.1.0) · [Linux setup](docs/DEPLOY.md) · [API](docs/API.md)
 
 **HomeRadar is a self-hosted monitor for your home network.** Install it on an always-on Linux machine and open the dashboard in a phone or desktop browser. See which devices are online, which Wi-Fi node they use and when a connection started slowing down. The dashboard is currently in Simplified Chinese.
 
@@ -72,7 +72,7 @@ Integrations are optional. The runtime does not install third-party services. Th
 
 ## Try the demo, then connect your network
 
-**Just exploring?** Extract the [Linux runtime](https://github.com/rowanjove/HomeRadar/releases/download/v2.1.0-rc.3/HomeRadar-2.1.0-rc.3-linux.zip) and run the following command from its root with Python 3.9+. The interface is prebuilt, so you can skip npm.
+**Just exploring?** Extract the [Linux runtime](https://github.com/rowanjove/HomeRadar/releases/download/v2.1.0/HomeRadar-2.1.0-linux.zip) and run the following command from its root with Python 3.9+. The interface is prebuilt, so you can skip npm.
 
 ```sh
 python3 tools/mock_server.py
@@ -84,6 +84,6 @@ Open <http://127.0.0.1:8180/>. Filter for new devices, rename one and look for t
 
 Inventory, history and settings stay on your host. Manual internet checks and some optional integrations contact external services. See [Privacy](PRIVACY.md).
 
-**2.1.0 RC3 is a prerelease.** The [release page](https://github.com/rowanjove/HomeRadar/releases/tag/v2.1.0-rc.3) also provides source code and SHA-256 checksums. Back up existing data and configuration and test in a separate directory before upgrading.
+**2.1.0 is a stable release.** The [release page](https://github.com/rowanjove/HomeRadar/releases/tag/v2.1.0) also provides source code and SHA-256 checksums. Back up existing data and configuration and test in a separate directory before upgrading.
 
 [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Testing](docs/TESTING.md) · [Apache-2.0](LICENSE)

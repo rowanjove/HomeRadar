@@ -17,6 +17,8 @@ FILES = (
     'tests/management.mjs',
     'tests/management_layout.mjs',
 
+    'Dockerfile',
+    '.dockerignore',
     'LICENSE',
     'NOTICE',
     'SECURITY.md',

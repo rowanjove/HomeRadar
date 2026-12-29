@@ -1,6 +1,6 @@
 # HomeRadar
 
-[English](README.en.md) · [下载 2.1.0 RC3](https://github.com/rowanjove/HomeRadar/releases/tag/v2.1.0-rc.3) · [部署指南](docs/DEPLOY.md) · [API 文档](docs/API.md)
+[English](README.en.md) · [下载 2.1.0](https://github.com/rowanjove/HomeRadar/releases/tag/v2.1.0) · [部署指南](docs/DEPLOY.md) · [API 文档](docs/API.md)
 
 **HomeRadar 是一款可以自己部署的家庭网络监测工具。** 把它装在家里一台常开的 Linux 设备上，就能用手机或电脑浏览器查看家里有哪些设备在线、Wi-Fi 连接到哪个节点、网络什么时候开始变慢。
 
@@ -72,7 +72,7 @@
 
 ## 先试用，再接入家里的网络
 
-**只想看看界面？** 下载 [Linux 运行包](https://github.com/rowanjove/HomeRadar/releases/download/v2.1.0-rc.3/HomeRadar-2.1.0-rc.3-linux.zip)，解压后在目录中用 Python 3.9+ 运行以下命令。页面已经构建好，无需安装 npm。
+**只想看看界面？** 下载 [Linux 运行包](https://github.com/rowanjove/HomeRadar/releases/download/v2.1.0/HomeRadar-2.1.0-linux.zip)，解压后在目录中用 Python 3.9+ 运行以下命令。页面已经构建好，无需安装 npm。
 
 ```sh
 python3 tools/mock_server.py
@@ -84,6 +84,6 @@ python3 tools/mock_server.py
 
 设备清单、历史记录和设置保存在自己的主机上。手动外网检测和部分可选集成会访问第三方服务，详见 [数据与隐私](PRIVACY.md)。
 
-**2.1.0 RC3 为预发布版。** [发布页](https://github.com/rowanjove/HomeRadar/releases/tag/v2.1.0-rc.3) 另提供源码包和 SHA-256 校验文件。已有安装请先备份状态与配置，在独立目录验证后再升级。
+**2.1.0 为正式版。** [发布页](https://github.com/rowanjove/HomeRadar/releases/tag/v2.1.0) 另提供源码包和 SHA-256 校验文件。已有安装请先备份状态与配置，在独立目录验证后再升级。
 
 [版本记录](CHANGELOG.md) · [安全报告](SECURITY.md) · [测试说明](docs/TESTING.md) · [Apache-2.0](LICENSE)

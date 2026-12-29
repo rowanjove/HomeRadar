@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.0 — 2026-12-29
+
+- Publish the reviewed RC3 feature set as HomeRadar with separate Linux and source packages.
+- Keep hardware integrations optional. The Xiaomi router adapter supports RA74 as the main router and RA74/RA81 Mesh nodes.
+
 ## 2.1.0-rc.3 — 2026-12-14
 
 - Renamed the project to HomeRadar and refreshed the desktop and mobile dashboard.

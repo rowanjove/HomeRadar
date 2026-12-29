@@ -1,5 +1,5 @@
-import { badge, empty, escape, icon, link, panel, shown, time } from './ui.js?v=2.1.0-rc.3';
-import { options } from './devices.js?v=2.1.0-rc.3';
+import { badge, empty, escape, icon, link, panel, shown, time } from './ui.js?v=2.1.0';
+import { options } from './devices.js?v=2.1.0';
 
 export const eventTypes = { device: '设备', network: '网络', system: '系统', service: '服务', automation: '自动化' };
 const eventIcons = { device: 'devices', network: 'network', system: 'chip', service: 'services', automation: 'clock' };

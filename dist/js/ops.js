@@ -1,5 +1,5 @@
-import { request, setCsrfToken, unpack } from './api.js?v=2.1.0-rc.3';
-import { badge, bytes, empty, escape, icon, measure, panel, shown, time } from './ui.js?v=2.1.0-rc.3';
+import { request, setCsrfToken, unpack } from './api.js?v=2.1.0';
+import { badge, bytes, empty, escape, icon, measure, panel, shown, time } from './ui.js?v=2.1.0';
 
 // Pure-JS SHA-256 & HMAC-SHA256 so LAN HTTP sessions work without crypto.subtle
 const K256 = new Uint32Array([

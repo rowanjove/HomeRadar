@@ -1,9 +1,9 @@
-import { channel, refresh, request, setCsrfToken, startPolling, unpack } from './api.js?v=2.1.0-rc.3';
-import { canEdit, canPing, deviceDetails, deviceKey, deviceName, devicePanel, renderDeviceRows } from './devices.js?v=2.1.0-rc.3';
+import { channel, refresh, request, setCsrfToken, startPolling, unpack } from './api.js?v=2.1.0';
+import { canEdit, canPing, deviceDetails, deviceKey, deviceName, devicePanel, renderDeviceRows } from './devices.js?v=2.1.0';
 import { chartHover, internetBody, internetPanel, meshBody, meshPanel, nearbyBody, nearbyPanel, normalizeNetwork, normalizeSystem, pushTraffic,
-  qualityBody, qualityPanel, routerDeviceMeshHtml, systemBody, systemPanel, trafficBody, trafficPanel, wifiBody, wifiPanel } from './monitor.js?v=2.1.0-rc.3';
-import { automationPanel, automationRows, eventList, eventsPanel, historyRows, serviceDetails, servicePanel, serviceRows } from './activity.js?v=2.1.0-rc.3';
-import { badge, bytes, categories, empty, escape, heading, icon, link, measure, rate, shown, time } from './ui.js?v=2.1.0-rc.3';
+  qualityBody, qualityPanel, routerDeviceMeshHtml, systemBody, systemPanel, trafficBody, trafficPanel, wifiBody, wifiPanel } from './monitor.js?v=2.1.0';
+import { automationPanel, automationRows, eventList, eventsPanel, historyRows, serviceDetails, servicePanel, serviceRows } from './activity.js?v=2.1.0';
+import { badge, bytes, categories, empty, escape, heading, icon, link, measure, rate, shown, time } from './ui.js?v=2.1.0';
 
 const obsPages = { overview: '总览', devices: '设备', network: '网络', activity: '记录' };
 const opsPages = { automation: '自动化', proxy: '代理', agent: '智能体', services: '服务', system: '系统' };
@@ -17,7 +17,7 @@ function loadOps() {
   // Browsers cache failed module fetches by URL. Only retry on explicit navigation/refresh.
   if (!opsModulePromise) {
     const suffix = opsLoadAttempt ? '&retry=' + opsLoadAttempt : '';
-    opsModulePromise = import('./ops.js?v=2.1.0-rc.3' + suffix).catch(error => {
+    opsModulePromise = import('./ops.js?v=2.1.0' + suffix).catch(error => {
       opsModulePromise = null;
       opsLoadAttempt++;
       throw error;

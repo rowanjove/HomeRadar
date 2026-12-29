@@ -18,3 +18,27 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_*.py' -v
       - run: python tools/privacy_check.py
       - run: python tools/package.py
+      - name: Check Linux distribution and unprivileged container
+        if: matrix.python == '3.13'
+        run: |
+          set -eu
+          (cd release && sha256sum -c SHA256SUMS)
+          unzip -q release/*-linux.zip -d "$RUNNER_TEMP/runtime"
+          cd "$RUNNER_TEMP/runtime"
+          docker build -t homeradar:ci .
+          python -c 'import secrets; print(secrets.token_hex(32))' > "$RUNNER_TEMP/test.key"
+          sudo chown 10001:10001 "$RUNNER_TEMP/test.key"
+          sudo chmod 400 "$RUNNER_TEMP/test.key"
+          docker run -d --name radar --cap-drop ALL --read-only --tmpfs /tmp --security-opt no-new-privileges -v radar-state:/var/lib/homeradar -v "$RUNNER_TEMP/test.key:/run/secrets/management.key:ro" homeradar:ci
+          trap 'docker logs radar; docker rm -f radar' EXIT
+          for i in {1..30}; do
+            if docker exec radar python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8848/api/health", timeout=2).close()'; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - uses: actions/upload-artifact@v4
+        if: matrix.python == '3.13'
+        with:
+          name: linux-release
+          path: release/*
+          if-no-files-found: error

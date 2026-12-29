@@ -1,4 +1,4 @@
-import { badge, bytes, empty, escape, frequencyChannel, icon, link, measure, num, panel, rate, shown, time } from './ui.js?v=2.1.0-rc.3';
+import { badge, bytes, empty, escape, frequencyChannel, icon, link, measure, num, panel, rate, shown, time } from './ui.js?v=2.1.0';
 
 const MiB = 1024 ** 2;
 const GiB = 1024 ** 3;

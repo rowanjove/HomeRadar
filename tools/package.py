@@ -5,7 +5,7 @@ from build import build
 from privacy_check import check, check_git_inventory
 from release_files import ROOT
 
-VERSION = "2.1.0-rc.3"
+VERSION = "2.1.0"
 
 
 def package():
